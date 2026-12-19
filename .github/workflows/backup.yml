@@ -1,0 +1,28 @@
+name: Build data backup
+
+on:
+  schedule:
+    - cron: '45 17 * * 1-5'   # 23:15 IST, after the NSE fetch (19:37 / 21:37 IST) and after the evening agent runs (22:47 / 22:53 IST)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build backup (eod2_data + NSE files)
+        run: python build_backup.py
+      - name: Publish to the data-backup release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view data-backup >/dev/null 2>&1 || gh release create data-backup --title "Data backup" --notes "Nightly copy of eod2_data plus NSE's official files. Used by the SWITCH agent when the eod2_data repo is unavailable. Built by .github/workflows/backup.yml."
+          gh release upload data-backup out/eod2_backup.tar.xz --clobber
+          gh release upload data-backup out/eod2_backup.json --clobber
