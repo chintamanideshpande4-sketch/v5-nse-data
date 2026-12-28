@@ -1,0 +1,33 @@
+name: ORBIT 3 pm snapshot
+
+on:
+  schedule:
+    # Mon-Fri. GitHub can start scheduled jobs late, so there are four early starts; the job itself waits for
+    # 14:50, 15:00 and 15:08 IST. If one job is already running, the later ones wait and then find nothing left to do.
+    - cron: '17 7 * * 1-5'    # 12:47 IST
+    - cron: '47 7 * * 1-5'    # 13:17 IST
+    - cron: '17 8 * * 1-5'    # 13:47 IST
+    - cron: '47 8 * * 1-5'    # 14:17 IST
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: orbit-snapshot
+  cancel-in-progress: false
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Snapshots
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then python orbit_fetch.py && git add live/orbit.json && git commit -m "ORBIT test snapshot" && git pull --rebase -q && git push; else python orbit_fetch.py loop; fi
