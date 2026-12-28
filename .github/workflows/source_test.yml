@@ -1,0 +1,60 @@
+name: Source test (research, manual only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test
+        run: |
+          mkdir -p out
+          cat > t.py <<'EOF'
+          import json, time, gzip, urllib.request, urllib.parse, datetime as dt
+          UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
+          IST = dt.timezone(dt.timedelta(hours=5, minutes=30)); now = int(time.time()); d0 = '2026-12-28'
+          def get(u, h=None):
+              t = time.time()
+              try:
+                  with urllib.request.urlopen(urllib.request.Request(u, headers={'User-Agent': UA, 'Accept': 'application/json, text/plain, */*', **(h or {})}), timeout=20) as r: b = r.read(); s = r.status
+              except urllib.error.HTTPError as e: b = e.read(); s = e.code
+              except Exception as e: b = repr(e).encode(); s = -1
+              return s, b, round(time.time() - t, 2)
+          q = urllib.parse.quote
+          U = {
+           'yahoo_chart': 'https://query1.finance.yahoo.com/v8/finance/chart/RELIANCE.NS?interval=5m&range=1d',
+           'upstox_intraday_v2': 'https://api.upstox.com/v2/historical-candle/intraday/' + q('NSE_EQ|INE002A01018') + '/1minute',
+           'upstox_intraday_v3': 'https://api.upstox.com/v3/historical-candle/intraday/' + q('NSE_EQ|INE002A01018') + '/minutes/5',
+           'upstox_hist_v3': 'https://api.upstox.com/v3/historical-candle/' + q('NSE_EQ|INE002A01018') + '/minutes/5/2026-12-28/2026-12-21',
+           'upstox_vix': 'https://api.upstox.com/v3/historical-candle/intraday/' + q('NSE_INDEX|India VIX') + '/minutes/5',
+           'upstox_n500': 'https://api.upstox.com/v3/historical-candle/intraday/' + q('NSE_INDEX|Nifty 500') + '/minutes/5',
+           'upstox_instruments': 'https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz',
+           'moneycontrol_chart': f'https://priceapi.moneycontrol.com/techCharts/indianMarket/stock/history?symbol=RELIANCE&resolution=5&from={now-5*86400}&to={now}&countback=300&currencyCode=INR',
+           'moneycontrol_vix': 'https://priceapi.moneycontrol.com/pricefeed/notapplicable/inidicesindia/' + q('in;IDXN'),
+           'groww_ohlc': 'https://groww.in/v1/api/stocks_data/v1/accord_points/exchange/NSE/segment/CASH/latest_prices_ohlc/RELIANCE',
+           'nse_home': 'https://www.nseindia.com/',
+           'nse_index_api': 'https://www.nseindia.com/api/equity-stockIndices?index=NIFTY%20500',
+           'bse_quote': 'https://api.bseindia.com/BseIndiaAPI/api/getScripHeaderData/w?Debtflag=&scripcode=500325&seriesid=',
+           'google': 'https://www.google.com/finance/quote/RELIANCE:NSE',
+          }
+          H = {'bse_quote': {'Referer': 'https://www.bseindia.com/'}, 'nse_index_api': {'Referer': 'https://www.nseindia.com/'}}
+          R = {'started_ist': str(dt.datetime.now(IST))}
+          for k, u in U.items():
+              s, b, sec = get(u, H.get(k)); b = gzip.decompress(b) if b[:2] == b'\x1f\x8b' else b; t = b.decode('utf-8', 'ignore'); R[k] = dict(status=s, sec=sec, size=len(b), head=t[:700], tail=t[-300:]); print(k, s, sec, len(b), t[:150].replace('\n', ' '))
+          json.dump(R, open('out/probe.json', 'w'), indent=1)
+          EOF
+          python t.py
+      - name: Save to the research branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          mv out /tmp/out; git checkout --orphan research-src; git rm -rfq --cached . ; mkdir -p src; cp /tmp/out/* src/; git add src; git commit -qm "Source test"; git push -fq origin research-src
