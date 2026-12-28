@@ -19,38 +19,84 @@ jobs:
         run: |
           mkdir -p out
           cat > t.py <<'EOF'
-          import json, time, gzip, urllib.request, urllib.parse, datetime as dt
+          import json, time, gzip, csv, sys, urllib.request, urllib.parse, datetime as dt, threading
+          from concurrent.futures import ThreadPoolExecutor
+          sys.path.insert(0, '.'); import orbit_fetch as OF
           UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
-          IST = dt.timezone(dt.timedelta(hours=5, minutes=30)); now = int(time.time()); d0 = '2026-12-28'
-          def get(u, h=None):
-              t = time.time()
+          IST = dt.timezone(dt.timedelta(hours=5, minutes=30)); q = lambda s: urllib.parse.quote(s, safe=''); LOG = {}
+          def get(u):
               try:
-                  with urllib.request.urlopen(urllib.request.Request(u, headers={'User-Agent': UA, 'Accept': 'application/json, text/plain, */*', **(h or {})}), timeout=20) as r: b = r.read(); s = r.status
-              except urllib.error.HTTPError as e: b = e.read(); s = e.code
-              except Exception as e: b = repr(e).encode(); s = -1
-              return s, b, round(time.time() - t, 2)
-          q = urllib.parse.quote
-          U = {
-           'yahoo_chart': 'https://query1.finance.yahoo.com/v8/finance/chart/RELIANCE.NS?interval=5m&range=1d',
-           'upstox_intraday_v2': 'https://api.upstox.com/v2/historical-candle/intraday/' + q('NSE_EQ|INE002A01018') + '/1minute',
-           'upstox_intraday_v3': 'https://api.upstox.com/v3/historical-candle/intraday/' + q('NSE_EQ|INE002A01018') + '/minutes/5',
-           'upstox_hist_v3': 'https://api.upstox.com/v3/historical-candle/' + q('NSE_EQ|INE002A01018') + '/minutes/5/2026-12-28/2026-12-21',
-           'upstox_vix': 'https://api.upstox.com/v3/historical-candle/intraday/' + q('NSE_INDEX|India VIX') + '/minutes/5',
-           'upstox_n500': 'https://api.upstox.com/v3/historical-candle/intraday/' + q('NSE_INDEX|Nifty 500') + '/minutes/5',
-           'upstox_instruments': 'https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz',
-           'moneycontrol_chart': f'https://priceapi.moneycontrol.com/techCharts/indianMarket/stock/history?symbol=RELIANCE&resolution=5&from={now-5*86400}&to={now}&countback=300&currencyCode=INR',
-           'moneycontrol_vix': 'https://priceapi.moneycontrol.com/pricefeed/notapplicable/inidicesindia/' + q('in;IDXN'),
-           'groww_ohlc': 'https://groww.in/v1/api/stocks_data/v1/accord_points/exchange/NSE/segment/CASH/latest_prices_ohlc/RELIANCE',
-           'nse_home': 'https://www.nseindia.com/',
-           'nse_index_api': 'https://www.nseindia.com/api/equity-stockIndices?index=NIFTY%20500',
-           'bse_quote': 'https://api.bseindia.com/BseIndiaAPI/api/getScripHeaderData/w?Debtflag=&scripcode=500325&seriesid=',
-           'google': 'https://www.google.com/finance/quote/RELIANCE:NSE',
-          }
-          H = {'bse_quote': {'Referer': 'https://www.bseindia.com/'}, 'nse_index_api': {'Referer': 'https://www.nseindia.com/'}}
-          R = {'started_ist': str(dt.datetime.now(IST))}
-          for k, u in U.items():
-              s, b, sec = get(u, H.get(k)); b = gzip.decompress(b) if b[:2] == b'\x1f\x8b' else b; t = b.decode('utf-8', 'ignore'); R[k] = dict(status=s, sec=sec, size=len(b), head=t[:700], tail=t[-300:]); print(k, s, sec, len(b), t[:150].replace('\n', ' '))
-          json.dump(R, open('out/probe.json', 'w'), indent=1)
+                  with urllib.request.urlopen(urllib.request.Request(u, headers={'User-Agent': UA, 'Accept': 'application/json'}), timeout=25) as r: return r.status, r.read()
+              except urllib.error.HTTPError as e: return e.code, b''
+              except Exception as e: return -1, repr(e).encode()
+          rk = OF.ranked()[:650]
+          ins = json.loads(gzip.decompress(get('https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz')[1])); KEY = {}
+          for x in ins:
+              if x.get('segment') == 'NSE_EQ' and x.get('instrument_type') in ('EQ', 'BE', 'BZ'): KEY[x['trading_symbol']] = x['instrument_key']
+          print('universe', len(rk), 'no upstox key', [s for s in rk if s not in KEY])
+          def bars_u(b): return [(int(dt.datetime.fromisoformat(c[0]).timestamp()), *c[1:6]) for c in reversed(json.loads(b)['data']['candles'])]
+          def bars_y(b):
+              r = json.loads(b)['chart']['result'][0]; z = r['indicators']['quote'][0]; return [(t, z['open'][i], z['high'][i], z['low'][i], z['close'][i], z['volume'][i] or 0) for i, t in enumerate(r.get('timestamp') or []) if z['close'][i] is not None]
+          def bars_m(b):
+              r = json.loads(b); return [(t, r['o'][i], r['h'][i], r['l'][i], r['c'][i], r['v'][i] or 0) for i, t in enumerate(r['t'])] if r.get('s') == 'ok' else []
+          def snap(bars, cut):
+              """per day: open, high, low, last price and volume of the bars that START before cut (minutes after midnight)"""
+              out = {}
+              for t, o, h, l, c, v in bars:
+                  x = dt.datetime.fromtimestamp(t, IST); m = x.hour * 60 + x.minute
+                  if m < 555 or m >= cut: continue
+                  d = str(x.date()); r = out.get(d)
+                  if r is None: out[d] = [o, h, l, c, v]
+                  else: r[1] = max(r[1], h); r[2] = min(r[2], l); r[3] = c; r[4] += v
+              return out
+          now = int(time.time())
+          UR = {'upstox': lambda s: 'https://api.upstox.com/v3/historical-candle/' + q(KEY[s]) + '/minutes/5/2026-12-24/2026-12-01' if s in KEY else None,
+                'yahoo': lambda s: 'https://query1.finance.yahoo.com/v8/finance/chart/' + q(s + '.NS') + '?interval=5m&range=1mo',
+                'moneycontrol': lambda s: f'https://priceapi.moneycontrol.com/techCharts/indianMarket/stock/history?symbol={q(s)}&resolution=5&from={now-28*86400}&to={now}&countback=1900&currencyCode=INR'}
+          IN = {'upstox': lambda s: 'https://api.upstox.com/v3/historical-candle/intraday/' + q(KEY[s]) + '/minutes/5' if s in KEY else None,
+                'yahoo': lambda s: 'https://query1.finance.yahoo.com/v8/finance/chart/' + q(s + '.NS') + '?interval=5m&range=1d',
+                'moneycontrol': lambda s: f'https://priceapi.moneycontrol.com/techCharts/indianMarket/stock/history?symbol={q(s)}&resolution=5&from={now-86400}&to={now}&countback=80&currencyCode=INR',
+                'groww': lambda s: 'https://groww.in/v1/api/stocks_data/v1/accord_points/exchange/NSE/segment/CASH/latest_prices_ohlc/' + q(s)}
+          P = {'upstox': bars_u, 'yahoo': bars_y, 'moneycontrol': bars_m}
+          def sweep(name, F, pace=0.):
+              lock = threading.Lock(); nxt = [time.time()]; t0 = time.time()
+              def one(s):
+                  u = F(s)
+                  if not u: return s, 0, b''
+                  if pace:
+                      with lock: w = max(nxt[0], time.time()); nxt[0] = w + pace
+                      time.sleep(max(0, w - time.time()))
+                  return (s, *get(u))
+              with ThreadPoolExecutor(8) as ex: R = list(ex.map(one, rk))
+              st = {}
+              for _, c, _b in R: st[c] = st.get(c, 0) + 1
+              print(name, 'pace', pace, 'status', st, 'sec', round(time.time() - t0, 1), flush=True); LOG.setdefault(name, []).append(dict(pace=pace, status=st, sec=round(time.time() - t0, 1), at=str(dt.datetime.now(IST))[11:19])); return R
+          W = csv.writer(gzip.open('out/snap.csv.gz', 'wt', newline='')); W.writerow('src kind cut sym day o h l c v'.split())
+          def save(src, kind, R):
+              bad = 0
+              for s, c, b in R:
+                  if c != 200: continue
+                  try:
+                      if src == 'groww':
+                          d = json.loads(b); W.writerow([src, kind, 'live', s, dt.datetime.fromtimestamp(d['lastTradeTime'], IST), d['open'], d['high'], d['low'], d['ltp'], d['volume']]); continue
+                      br = P[src](b)
+                      for cut in (890, 900, 908, 1440):
+                          for d, r in snap(br, cut).items(): W.writerow([src, kind, cut, s, d, *r])
+                  except Exception as e: bad += 1; LOG.setdefault('parse', {}).setdefault(src, []).append([s, repr(e)[:80]])
+              print(src, kind, 'unreadable', bad)
+          for n in ('yahoo', 'moneycontrol', 'groww', 'upstox'):
+              save(n, 'today1', sweep(n, IN[n], .13 if n == 'upstox' else 0.))
+          for n in ('yahoo', 'moneycontrol', 'upstox'): save(n, 'hist', sweep(n + '_hist', UR[n], .13 if n == 'upstox' else 0.) )
+          for n in ('yahoo', 'moneycontrol', 'groww', 'upstox'):
+              save(n, 'today2', sweep(n, IN[n], 0.))
+          for n, k in (('n500', 'NSE_INDEX|Nifty 500'), ('vix', 'NSE_INDEX|India VIX')):
+              for u, f in ((f'https://api.upstox.com/v3/historical-candle/{q(k)}/minutes/5/2026-12-24/2026-12-01', bars_u), ('https://query1.finance.yahoo.com/v8/finance/chart/' + q({'n500': '^CRSLDX', 'vix': '^INDIAVIX'}[n]) + '?interval=5m&range=1mo', bars_y)):
+                  try:
+                      for cut in (890, 900, 908, 1440):
+                          for d, r in snap(f(get(u)[1]), cut).items(): W.writerow([f.__name__, n, cut, n, d, *r])
+                  except Exception as e: LOG[n + f.__name__] = repr(e)
+          LOG['no_key'] = [s for s in rk if s not in KEY]; json.dump(LOG, open('out/log.json', 'w'), indent=1)
+          import gc; W = None; gc.collect()
           EOF
           python t.py
       - name: Save to the research branch
