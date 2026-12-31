@@ -2,9 +2,10 @@ name: ORBIT 3 pm snapshot
 
 on:
   schedule:
-    # Mon-Fri, 08:47 to 14:17 IST every half hour. GitHub can start scheduled jobs hours late, so there are many starts: one that comes
-    # before 12:30 IST stops at once; the first one after 12:30 waits for 14:50, 15:00 and 15:08 IST. Later ones find nothing left to do.
-    - cron: '17,47 3-8 * * 1-5'
+    # GitHub starts these about 7 hours late (seen 29 and 30 Dec 2026), so they begin at night, IST. A run that starts from 09:15 IST on
+    # waits by itself for 14:50, 15:00 and 15:08 IST; an earlier one stops at once. The user's outside timer is the main starter.
+    - cron: '17,47 19-23 * * 0-4'
+    - cron: '17,47 0-8 * * 1-5'
   workflow_dispatch:
 
 permissions:
@@ -17,7 +18,7 @@ concurrency:
 jobs:
   snapshot:
     runs-on: ubuntu-latest
-    timeout-minutes: 170
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -28,7 +29,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           H=$(TZ=Asia/Kolkata date +%H%M); D=$(TZ=Asia/Kolkata date +%u)
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && { [ "$H" -lt 1230 ] || [ "$H" -gt 1517 ] || [ "$D" -gt 5 ]; }; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && { [ "$H" -lt 0915 ] || [ "$H" -gt 1517 ] || [ "$D" -gt 5 ]; }; then
             python orbit_fetch.py && git add live/orbit.json && git commit -m "ORBIT test snapshot" && git pull --rebase -q && git push
-          elif [ "$H" -lt 1230 ]; then echo "too early, a later start will do it"
+          elif [ "$H" -lt 0915 ]; then echo "too early, a later start will do it"
           else python orbit_fetch.py loop; fi
